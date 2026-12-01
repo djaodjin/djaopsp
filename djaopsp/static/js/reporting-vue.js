@@ -397,6 +397,7 @@ Vue.component('engage-profiles', {
                 printable_name: "",
                 slug: null,
                 type: "organization",
+                can_invite: true,
             },
             showContacts: -1,
             showRespondents: -1,
@@ -404,6 +405,8 @@ Vue.component('engage-profiles', {
             tagify: null,
             notifyContacts: false,
             useEmailDomain: false,
+            profileContextLoading: false,
+            profileCandidates: [],
             message: this.$defaultRequestInitiatedMessage,
             getCb: 'loadComplete'
         }
@@ -431,6 +434,8 @@ Vue.component('engage-profiles', {
         reload: function() {
             var vm = this;
             vm.resetPage();
+            vm.profileCandidates = [];
+            vm.profileContextLoading = false;
             vm.lastGetParams = vm.getParams();
             var typeaheadQueryString =
                 '?o=full_name&q_f=full_name';
@@ -440,7 +445,7 @@ Vue.component('engage-profiles', {
                 if( vm.lastGetParams['q'].indexOf('@') !== -1 ) {
                     typeaheadQueryString += '&q_f=email';
                 }
-                typeaheadQueryString += ('&q=' + vm.lastGetParams['q']);
+                typeaheadQueryString += ('&q=' + encodeURIComponent(vm.lastGetParams['q']));
             }
             vm.reqGet(vm.appendQueryString(vm.url),
             function(resp) {
@@ -453,6 +458,87 @@ Vue.component('engage-profiles', {
                 });
             });
         },
+        loadSuggestedProfile: function(slug) {
+            var vm = this;
+            var items = vm.items;
+            var searchParams = vm.lastGetParams;
+            var params = {...searchParams, q: slug, q_f: '=slug', page: 1};
+            delete params.status;
+            var suggestion = vm.profileCandidates.find(function(candidate) {
+                return candidate.slug === slug;
+            });
+
+            function showProfile(entry) {
+                if( vm.lastGetParams !== searchParams || vm.items !== items ) return;
+                if( !entry ) {
+                    showErrorMessages('This profile is unavailable.');
+                    return;
+                }
+                if( suggestion ) {
+                    entry.can_invite = suggestion.can_invite;
+                    entry.reporting_target_name = suggestion.reporting_target_name;
+                }
+                var index = items.results.findIndex(function(row) {
+                    return row.slug === slug;
+                });
+                if( index < 0 ) {
+                    items.results.push(entry);
+                } else {
+                    items.results.splice(index, 1, entry);
+                }
+                vm.populateAccounts([entry]);
+            }
+
+            vm.reqGet(vm.url, params, function(resp) {
+                var entry = resp.results.find(function(row) { return row.slug === slug; });
+                if( entry ) {
+                    showProfile(entry);
+                    return;
+                }
+                vm.reqGet(vm.typeaheadUrl, {q_f: '=slug', q: slug},
+                function(typeaheadResp) {
+                    showProfile(typeaheadResp.results.find(function(row) {
+                        return row.slug === slug;
+                    }));
+                });
+            });
+        },
+        loadProfileContext: function() {
+            var vm = this;
+            vm.profileCandidates = [];
+            vm.profileContextLoading = false;
+            var query = (vm.lastGetParams.q || '').trim();
+            if( !query || !vm.$urls.api_profile_context ) return;
+            var slugs = Array.from(new Set(vm.items.results.map(function(item) {
+                return item.slug;
+            })));
+            var url = vm.$urls.api_profile_context + '?q=' + encodeURIComponent(query);
+            slugs.forEach(function(slug) { url += '&accounts=' + encodeURIComponent(slug); });
+            vm.profileContextLoading = true;
+            vm.reqGet(url, function(enrichment) {
+                vm.profileContextLoading = false;
+                vm.profileCandidates = enrichment.results;
+                vm.items.results.concat(vm.profileCandidates).forEach(function(entry) {
+                    var context = enrichment.accounts[entry.slug];
+                    if( context ) {
+                        vm.$set(entry, 'can_invite', context.can_invite);
+                        var target = vm.profileCandidates.find(candidate =>
+                            candidate.slug === context.reporting_target);
+                        vm.$set(entry, 'reporting_target_name', target?.printable_name);
+                    }
+                });
+                var candidate = vm.profileCandidates[0];
+                if( vm.profileCandidates.length === 1 &&
+                    query === (vm.params.q || '').trim() &&
+                    !slugs.includes(candidate.slug) &&
+                    slugs.every(slug =>
+                        enrichment.accounts[slug]?.reporting_target === candidate.slug) ) {
+                    vm.loadSuggestedProfile(candidate.slug);
+                }
+            }, function() {
+                vm.profileContextLoading = false;
+            });
+        },
         reset: function() {
             var vm = this;
             vm.params.q = '';
@@ -462,6 +548,7 @@ Vue.component('engage-profiles', {
             // The search input field will most times call `populateInvite`
             // with a a profile name, contact e-mail or e-mail domain.
             var vm = this;
+            vm.newItem.can_invite = newAccount.can_invite;
             clearMessages();
             vm.newItem.isExample = false;
             vm.notifyContacts = !vm.hasNoReportingStatus(newAccount);
@@ -539,6 +626,7 @@ Vue.component('engage-profiles', {
         },
         populateInviteExample: function(email) {
             var vm = this;
+            vm.newItem.can_invite = true;
             vm.useEmailDomain = false;
             vm.newItem.isExample = true;
             vm.newItem.created_at = null;
@@ -556,6 +644,7 @@ Vue.component('engage-profiles', {
         },
         requestAssessment: function($event, campaign) {
             var vm = this;
+            if( vm.newItem.can_invite === false ) return false;
             function handleError(resp) {
                 var errorResp = resp;
                 var data = resp.data || resp.responseJSON;
@@ -594,7 +683,8 @@ Vue.component('engage-profiles', {
             // does not complain that "the field is not required but when
             // present it shouldn't be blank".
             for( key in vm.newItem ) {
-                if( vm.newItem.hasOwnProperty(key) &&  vm.newItem[key] ) {
+                if( vm.newItem.hasOwnProperty(key) && vm.newItem[key] &&
+                    key !== 'can_invite' ) {
                     data.accounts[0][key] = vm.newItem[key];
                 }
             }
@@ -672,8 +762,14 @@ Vue.component('engage-profiles', {
                                 vm.params.ends_at = now.toISOString();
                             }
                             if( vm.params.page ) vm.params.page = 1;
-                            vm.params.q = vm.newItem.full_name;
-                            vm.get();
+                            if( vm.profileCandidates.some(function(candidate) {
+                                return candidate.slug === vm.newItem.slug;
+                            }) ) {
+                                vm.loadSuggestedProfile(vm.newItem.slug);
+                            } else {
+                                vm.params.q = vm.newItem.full_name;
+                                vm.get();
+                            }
                         } else {
                             // Since we do not reload the items, we need
                             // to update the deadline for response.
@@ -747,6 +843,7 @@ Vue.component('engage-profiles', {
                 vm.tagify.whitelist = vm.tagChoices;
             }
             vm.itemsLoaded = true;
+            vm.loadProfileContext();
         },
         toggleContacts: function(toggledIdx) {
             var vm = this;
@@ -878,6 +975,10 @@ Vue.component('engage-profiles', {
         },
     },
     computed: {
+        unlistedProfileCandidates: function() {
+            return this.profileCandidates.filter(candidate =>
+                !this.items.results.some(entry => entry.slug === candidate.slug));
+        },
         _expires_at: {
             get: function() {
                 if( this.newItem.ends_at ) {

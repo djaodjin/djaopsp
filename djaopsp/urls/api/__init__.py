@@ -10,6 +10,7 @@ from ...api.content import PageElementAPIView, PageElementIndexAPIView
 from ...api.campaigns import CampaignContentAPIView, CampaignContentIndexAPIView
 from ...api.newsfeed import GetStartedAPIView, NewsfeedAPIView
 from ...api.samples import RespondentsAPIView, PortfolioRequestsSend
+from ...api.portfolios import PortfoliosRequestsAPIView
 
 urlpatterns = [
     path('respondents', RespondentsAPIView.as_view(),
@@ -40,6 +41,8 @@ urlpatterns = [
     path('<slug:profile>/', include('djaopsp.urls.api.reporting')),
     path('<slug:profile>/portfolios/requests/send',
          PortfolioRequestsSend.as_view(), name='api_requests_resend'),
+    path('<slug:profile>/portfolios/requests', PortfoliosRequestsAPIView.as_view(),
+         name='survey_api_portfolios_requests'),
     path('<slug:profile>/', include('survey.urls.api.accounts.portfolios')),
     path('<slug:profile>/', include('survey.urls.api.accounts.benchmarks')),
 ]

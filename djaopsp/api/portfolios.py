@@ -3,21 +3,24 @@
 #pylint:disable=too-many-lines
 
 import datetime, json, logging, re
-from collections import OrderedDict
+from collections import defaultdict, OrderedDict
 
 from dateutil.relativedelta import relativedelta
 from django.contrib.auth import get_user_model
 from django.conf import settings as django_settings
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import connection
 from django.db.models import F, Q, Max, Min
 from django.template.defaultfilters import slugify
 from rest_framework import generics, status
 from rest_framework import response as http
+from rest_framework.exceptions import ValidationError
 from rest_framework.settings import api_settings
 from pages.docs import extend_schema
 from pages.models import PageElement
 from survey.api.matrix import (CompareAPIView as CompareAPIBaseView,
     MatrixDetailAPIView)
+from survey.api.portfolios import PortfoliosRequestsAPIView as BaseRequestsAPIView
 from survey.api.serializers import MetricsSerializer, SampleBenchmarksSerializer
 from survey.filters import (DateRangeFilter, OrderingFilter, SearchFilter)
 from survey.helpers import (construct_monthly_periods,
@@ -35,20 +38,23 @@ from survey.utils import (get_accessible_accounts, get_account_model,
 from .campaigns import CampaignDecorateMixin
 from .. import humanize
 from ..compat import gettext_lazy as _, reverse, six
-from ..helpers import as_percentage
+from ..helpers import as_percentage, normalize_domain
 from ..queries import (get_latest_frozen_by_portfolio_by_period, get_engagement,
     get_engagement_by_reporting_status, get_requested_by_accounts_by_period,
     segments_as_sql)
 from ..mixins import (AccountMixin, AccountsDateRangeMixin,
     AccountsAggregatedQuerysetMixin, AccountsNominativeQuerysetMixin,
     DateRangeContextMixin)
-from ..models import ScorecardCache, VerifiedSample
+from ..models import (AccountIdentifier, AccountRelationship, ScorecardCache,
+    VerifiedSample)
 from ..pagination import AccessiblesPagination
 from ..utils import (TransparentCut, get_alliances, get_latest_reminders,
     get_segments_candidates)
 from .rollups import GraphMixin, RollupMixin, ScoresMixin
-from .serializers import (AccessiblesSerializer, CompareNodeSerializer,
-    EngagementSerializer, ReportingSerializer)
+from .serializers import (AccessiblesSerializer,
+    AccountIdentifierSerializer, AccountRelationshipSerializer,
+    CompareNodeSerializer, EngagementSerializer, ProfileContextQuerySerializer,
+    ReportingSerializer)
 
 
 LOGGER = logging.getLogger(__name__)
@@ -1430,6 +1436,111 @@ class PortfolioAccessiblesDeleteAPIView(generics.GenericAPIView):
             account_slug,  profile_slug, campaign_slug)
         queryset.delete()
         return http.Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def profile_context(query='', account_slugs=()):
+    query = query.strip()
+    try:
+        domain = normalize_domain(query) if query else None
+    except DjangoValidationError:
+        domain = None
+    identifiers = AccountIdentifier.objects.none()
+    if query:
+        identifier_match = Q(kind__in=['former_name', 'alternative_name'],
+            value__icontains=query)
+        if domain:
+            identifier_match |= Q(kind='domain', value=domain)
+        identifiers = AccountIdentifier.objects.filter(
+            identifier_match).select_related('account')
+    identifiers = identifiers[:100]
+    matched_ids = {identifier.account_id for identifier in identifiers}
+    relationship_match = Q(source_account__slug__in=account_slugs) | Q(
+        target_account__slug__in=account_slugs)
+    relationships = AccountRelationship.objects.filter(enabled=True)
+    if query:
+        source_match = (Q(source_name__icontains=query)
+            | Q(source_account__full_name__icontains=query)
+            | Q(source_account__slug__icontains=query)
+            | Q(source_account_id__in=matched_ids))
+        if domain:
+            source_match |= Q(source_account__email__iendswith='@' + domain)
+        relationships = relationships.annotate(matches_query=source_match)
+        relationship_match |= Q(matches_query=True)
+    relationships = relationships.filter(relationship_match).select_related(
+        'source_account', 'target_account')
+    replacements = {}
+    for relationship in relationships:
+        if relationship.redirect_invitations and relationship.source_account_id:
+            replacements[relationship.source_account_id] = relationship
+    matches_by_account = defaultdict(list)
+    decorations = {}
+
+    for identifier in identifiers:
+        replacement = replacements.get(identifier.account_id)
+        account = replacement.target_account if replacement else identifier.account
+        matches_by_account[account].append(
+            AccountIdentifierSerializer(identifier).data)
+    for rel in relationships:
+        source = rel.source_account
+        target_slug = rel.target_account.slug
+        match = AccountRelationshipSerializer(rel).data
+        if source:
+            source_slug = source.slug
+            if source_slug not in decorations:
+                decorations[source_slug] = {'can_invite': True, 'matches': []}
+            decoration = decorations[source_slug]
+            decoration['matches'].append(match)
+            if rel.redirect_invitations:
+                decoration.update(can_invite=False, reporting_target=target_slug)
+        if rel.redirect_invitations:
+            matches_by_account[rel.target_account].append(match)
+        elif source and query and rel.matches_query:
+            matches_by_account[source].append(match)
+        if target_slug in account_slugs:
+            if target_slug not in decorations:
+                decorations[target_slug] = {'can_invite': True, 'matches': []}
+            decorations[target_slug]['matches'].append(match)
+
+    candidates = [{
+        'slug': account.slug,
+        'printable_name': account.printable_name,
+        'matches': matches,
+    } for account, matches in matches_by_account.items()]
+    return {'results': candidates, 'accounts': decorations}
+
+
+class ProfileContextAPIView(generics.GenericAPIView):
+    serializer_class = ProfileContextQuerySerializer
+
+    def get(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.query_params)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        result = profile_context(query=data['q'], account_slugs=data['accounts'])
+        return http.Response(result)
+
+
+class PortfoliosRequestsAPIView(BaseRequestsAPIView):
+    """Check invitation redirects before creating any requests."""
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        slugs = [account['slug'] for account in serializer.validated_data['accounts']]
+        replacements = AccountRelationship.objects.filter(
+            source_account__slug__in=slugs, enabled=True,
+            redirect_invitations=True).select_related(
+                'source_account', 'target_account')
+        conflicts = [{
+            'source': rel.source_account.slug,
+            'target': rel.target_account.slug,
+            'explanation': rel.explanation,
+        } for rel in replacements]
+        if conflicts:
+            raise ValidationError({
+                'detail': 'Select the reporting profile for these accounts.',
+                'replacements': conflicts})
+        return super().post(request, *args, **kwargs)
 
 
 class PortfolioEngagementMixin(AccountsNominativeQuerysetMixin):
