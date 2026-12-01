@@ -14,7 +14,7 @@ from ...api.portfolios import (BenchmarkAPIView, BenchmarkIndexAPIView,
     CompletedAssessmentsAPIView, CompletionRateAPIView, EngagementStatsAPIView,
     LastByCampaignAccessiblesAPIView,
     PortfolioAccessibleSamplesAPIView, PortfolioAccessiblesDeleteAPIView,
-    PortfolioEngagementAPIView, TotalScoreBySubsectorAPIView)
+    PortfolioEngagementAPIView, ProfileContextAPIView, TotalScoreBySubsectorAPIView)
 
 urlpatterns = [
     path('exports',
@@ -26,6 +26,8 @@ urlpatterns = [
     path('reporting/campaigns',
          DashboardsAvailableAPIView.as_view(),
          name="api_reporting_campaigns"),
+    path('reporting/profile-context', ProfileContextAPIView.as_view(),
+         name='api_profile_context'),
     path('reporting/<slug:campaign>/benchmarks/<path:path>',
         BenchmarkAPIView.as_view(), name='api_reporting_benchmarks'),
     path('reporting/<slug:campaign>/benchmarks',

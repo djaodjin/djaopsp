@@ -1,0 +1,24 @@
+<div class="small mt-1" v-for="match in candidate.matches">
+  <div v-if="match.redirect_invitations || (match.kind && match.account !== candidate.slug)">
+    Use this profile for [[match.kind ? match.value : match.matched_name]].
+  </div>
+  <div v-else-if="match.kind === 'former_name'">
+    Previously known as [[match.value]].
+  </div>
+  <div v-else-if="match.kind === 'alternative_name'">
+    Also known as [[match.value]].
+  </div>
+  <div v-else-if="match.kind === 'domain'">
+    Matches domain [[match.value]].
+  </div>
+  <div v-else-if="match.relationship_type === 'subsidiary_of'">
+    [[match.matched_name]] is a subsidiary of [[match.target_name]].
+  </div>
+  <div v-else-if="match.relationship_type === 'acquired_by'">
+    [[match.matched_name]] was acquired by [[match.target_name]].
+  </div>
+  <div v-else-if="match.relationship_type === 'spun_off_from'">
+    [[match.matched_name]] was spun off from [[match.target_name]].
+  </div>
+  <div v-if="match.explanation">[[match.explanation]]</div>
+</div>

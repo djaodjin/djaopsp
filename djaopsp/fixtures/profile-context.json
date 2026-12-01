@@ -1,0 +1,29 @@
+[
+{ "fields": {
+    "account": 6,
+    "kind": "former_name",
+    "value": "Demo Legacy Supplier",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-01T00:00:00Z"
+  },
+  "model": "djaopsp.accountidentifier", "pk": 1
+},
+{ "fields": {
+    "source_name": "Demo Subsidiary",
+    "target_account": 10,
+    "relationship_type": "subsidiary_of",
+    "redirect_invitations": true,
+    "explanation": "Supplier 2 submits the questionnaire for Demo Subsidiary."
+  },
+  "model": "djaopsp.accountrelationship", "pk": 1
+},
+{ "fields": {
+    "source_account": 12,
+    "target_account": 11,
+    "relationship_type": "acquired_by",
+    "redirect_invitations": true,
+    "explanation": "Smith & Hill acquired Hector Digging and now submits its questionnaire."
+  },
+  "model": "djaopsp.accountrelationship", "pk": 2
+}
+]

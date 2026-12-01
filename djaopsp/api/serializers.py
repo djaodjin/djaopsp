@@ -15,7 +15,7 @@ from survey.utils import get_account_model
 
 from .. import humanize
 from ..compat import gettext_lazy as _, reverse
-from ..models import VerifiedSample
+from ..models import AccountIdentifier, AccountRelationship, VerifiedSample
 from ..scores import get_top_normalized_score
 from ..utils import get_practice_serializer
 
@@ -622,3 +622,41 @@ class UserNewsSerializer(UserNewsBaseSerializer):
             'grantees', 'ends_at', 'last_completed_at', 'respondents',
             'share_url', 'update_url', 'external_url',
             'accept_url', 'view_response_url', 'engage_url')
+
+
+class ProfileContextQuerySerializer(NoModelSerializer):
+    q = serializers.CharField(default='', allow_blank=True, max_length=255)
+    accounts = serializers.ListField(child=serializers.SlugField(),
+        default=list, max_length=100)
+
+
+class AccountIdentifierSerializer(serializers.ModelSerializer):
+    account = serializers.CharField(source='account.slug', read_only=True)
+
+    class Meta:
+        model = AccountIdentifier
+        fields = ('value', 'kind', 'account')
+        read_only_fields = ('value', 'kind')
+
+
+class AccountRelationshipSerializer(serializers.ModelSerializer):
+    source_slug = serializers.CharField(source='source_account.slug',
+        read_only=True, allow_null=True)
+    matched_name = serializers.SerializerMethodField()
+    target_slug = serializers.CharField(source='target_account.slug',
+        read_only=True)
+    target_name = serializers.CharField(source='target_account.printable_name',
+        read_only=True)
+
+    class Meta:
+        model = AccountRelationship
+        fields = ('id', 'source_slug', 'matched_name', 'target_slug',
+            'target_name', 'relationship_type', 'explanation',
+            'redirect_invitations')
+        read_only_fields = ('relationship_type', 'explanation',
+            'redirect_invitations')
+
+    def get_matched_name(self, obj):
+        if obj.source_account_id:
+            return obj.source_account.printable_name
+        return obj.source_name
