@@ -76,16 +76,6 @@ class ShareView(ReportMixin, PortfoliosView):
             'api_portfolios_grants': reverse('survey_api_portfolios_grants',
                     args=(self.account,)),
         })
-        if latest_completed_assessment:
-            # XXX We expect a single active assessment for suppliers.
-            # When used with a `verifier_notes` sample, this will return
-            # all active verifier notes.
-            active_assessment = get_latest_active_assessments(
-                self.sample.account, campaign=self.sample.campaign).get()
-            update_context_urls(context, {
-                'update_assessment': reverse('scorecard',
-                    args=(active_assessment.account, active_assessment))
-            })
         return context
 
 

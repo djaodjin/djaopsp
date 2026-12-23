@@ -20,6 +20,8 @@ from survey.queries import sql_frozen_answers
 from survey.settings import DB_PATH_SEP
 from survey.utils import get_account_model, get_question_model
 
+from ...humanize import (REPORTING_COMPLETED_NOTSHARED,
+    REPORTING_VERIFIED_NOTSHARED)
 from ...queries import _get_engagement_sql
 from ...utils import get_account_model
 
@@ -142,13 +144,13 @@ class Command(BaseCommand):
             for val in queryset:
                 slug = val.account.slug
                 reporting_status = val.reporting_status
-                if reporting_status in ('completed-notshared',):
+                if reporting_status in (REPORTING_COMPLETED_NOTSHARED,
+                                        REPORTING_VERIFIED_NOTSHARED):
                     count += 1
                     if show:
-                        self.stdout.write('%d,%s,"%s","%s",%d,%s' % (
-                            val.pk, val.created_at.date(),
-                            slug, val.printable_name,
-                            val.grantee_id, reporting_status))
+                        self.stdout.write('"%s",%s,%s,%s' % (
+                            val.created_at.date(),
+                            slug, val.grantee.slug, reporting_status))
             self.stderr.write("%d completed-notshared in campaign '%s'" % (
                 count, campaign))
 
@@ -158,16 +160,66 @@ class Command(BaseCommand):
         if show_fix:
             show = True
 
-        count = PortfolioDoubleOptIn.objects.filter(state__in=[
-            PortfolioDoubleOptIn.OPTIN_REQUEST_INITIATED,
-            PortfolioDoubleOptIn.OPTIN_GRANT_INITIATED
-        ], verification_key__isnull=True).count()
+        initiated_no_verification_key = PortfolioDoubleOptIn.objects.filter(
+            state__in=[
+                PortfolioDoubleOptIn.OPTIN_REQUEST_INITIATED,
+                PortfolioDoubleOptIn.OPTIN_GRANT_INITIATED
+            ], verification_key__isnull=True)
+        count = initiated_no_verification_key.count()
+        if show and count:
+            sep = ""
+            if not sep:
+                if show_fix:
+                    self.stdout.write("BEGIN;")
+                else:
+                    self.stdout.write("grantee_slug,account_slug,"\
+                            "campaign_id,last_trigger_at,latest_completed_at,"\
+                            "portfolio_id,ends_at")
+                    sep = ",\n"
+            for optin in initiated_no_verification_key:
+                if show_fix:
+                    self.stdout.write(
+    "UPDATE survey_portfoliodoubleoptin SET verification_key='%s' WHERE id=%d;"
+                        % (PortfolioDoubleOptIn.generate_key(optin.account),
+                           optin.id))
+                else:
+                    self.stdout.write("%s,%s,%s,%s,,%d,%s" % (
+                        optin.grantee, optin.account, optin.campaign_id,
+                        optin.created_at.isoformat(), optin.id,
+                        optin.ends_at.isoformat() if optin.ends_at else ""))
+            if show_fix:
+                self.stdout.write("COMMIT;")
         self.stderr.write(
             "%d initiated portfolio optins with no verification_key" % count)
-        count = PortfolioDoubleOptIn.objects.exclude(state__in=[
-            PortfolioDoubleOptIn.OPTIN_REQUEST_INITIATED,
-            PortfolioDoubleOptIn.OPTIN_GRANT_INITIATED
-        ]).exclude(verification_key__isnull=True).count()
+
+        done_verification_key_present = PortfolioDoubleOptIn.objects.exclude(
+            state__in=[
+                PortfolioDoubleOptIn.OPTIN_REQUEST_INITIATED,
+                PortfolioDoubleOptIn.OPTIN_GRANT_INITIATED
+            ]).exclude(verification_key__isnull=True)
+        count = done_verification_key_present.count()
+        if show and count:
+            sep = ""
+            if not sep:
+                if show_fix:
+                    self.stdout.write("BEGIN;")
+                else:
+                    self.stdout.write("grantee_slug,account_slug,"\
+                            "campaign_id,last_trigger_at,latest_completed_at,"\
+                            "portfolio_id,ends_at")
+                    sep = ",\n"
+            for optin in done_verification_key_present:
+                if show_fix:
+                    self.stdout.write(
+    "UPDATE survey_portfoliodoubleoptin SET verification_key=null WHERE id=%d;"\
+                    % optin.id)
+                else:
+                    self.stdout.write("%s,%s,%s,%s,,%d,%s" % (
+                        optin.grantee, optin.account, optin.campaign_id,
+                        optin.created_at.isoformat(), optin.id,
+                        optin.ends_at.isoformat() if optin.ends_at else ""))
+            if show_fix:
+                self.stdout.write("COMMIT;")
         self.stderr.write(
           "%d completed portfolio optins still with a verification_key" % count)
 
@@ -201,7 +253,7 @@ ON grants.id = duplicates.grantee_id
                             "campaign_id,nb_duplicates")
                         sep = ",\n"
                     if show_fix:
-                        pass
+                        self.stdout.write("-- !!! manually fix duplicates")
                     else:
                         self.stdout.write("%s,%s,%s,%s" % (
                             grantee_slug, account_slug,
@@ -219,17 +271,18 @@ SELECT
     grantee_id,
     account_id,
     campaign_id,
-    MAX(created_at) AS last_trigger_at
+    MAX(created_at) AS last_requested_at
 FROM survey_portfoliodoubleoptin
 WHERE
     state IN (%(grant_accepted)d, %(request_accepted)d)
 GROUP BY grantee_id, account_id, campaign_id
-), outofsync_portfolios AS (
+),
+outofsync_portfolios AS (
 SELECT
     optins.grantee_id,
     optins.account_id,
     optins.campaign_id,
-    optins.last_trigger_at,
+    optins.last_requested_at,
     survey_portfolio.id,
     survey_portfolio.ends_at
 FROM optins LEFT OUTER JOIN survey_portfolio ON (
@@ -238,27 +291,31 @@ FROM optins LEFT OUTER JOIN survey_portfolio ON (
     survey_portfolio.campaign_id = optins.campaign_id)
 WHERE
     survey_portfolio.ends_at IS NULL OR
-    optins.last_trigger_at > survey_portfolio.ends_at
-    ORDER BY optins.last_trigger_at DESC, optins.grantee_id
-), latest_completions AS (
+    optins.last_requested_at > survey_portfolio.ends_at
+    ORDER BY optins.last_requested_at DESC, optins.grantee_id
+),
+latest_completions AS (
 SELECT
     account_id,
+    campaign_id,
     MAX(created_at) AS latest_completed_at
 FROM survey_sample
 WHERE is_frozen AND extra IS NULL
-GROUP BY account_id
-), portfolios AS (
+GROUP BY account_id, campaign_id
+),
+portfolios AS (
 SELECT
     outofsync_portfolios.*,
     latest_completions.latest_completed_at AS latest_completed_at
 FROM latest_completions
 INNER JOIN outofsync_portfolios
-ON latest_completions.account_id = outofsync_portfolios.account_id)
+ON (latest_completions.account_id = outofsync_portfolios.account_id AND
+    latest_completions.campaign_id = outofsync_portfolios.campaign_id))
 SELECT
   grantee_slug,
   %(account_table)s.slug AS account_slug,
   campaign_id,
-  last_trigger_at,
+  last_requested_at,
   portfolio_id,
   ends_at,
   latest_completed_at
@@ -267,7 +324,7 @@ SELECT
   %(account_table)s.slug AS grantee_slug,
   account_id,
   campaign_id,
-  last_trigger_at,
+  last_requested_at,
   portfolios.id AS portfolio_id,
   ends_at,
   latest_completed_at
@@ -292,13 +349,13 @@ ORDER BY grantee_slug
                             self.stdout.write("BEGIN;")
                         else:
                             self.stdout.write("grantee_slug,account_slug,"\
-                            "campaign_id,last_trigger_at,latest_completed_at,"\
+                            "campaign_id,last_requested_at,latest_completed_at,"\
                             "portfolio_id,ends_at")
                         sep = ",\n"
                     grantee_slug = optin[0]
                     account_slug = optin[1]
                     campaign_id = optin[2]
-                    last_trigger_at = optin[3]
+                    last_requested_at = optin[3]
                     portfolio_id = optin[4]
                     ends_at = optin[5]
                     latest_completed_at = optin[6]
@@ -314,7 +371,7 @@ ORDER BY grantee_slug
                     'account_table': self.account_model._meta.db_table,
                     'grantee_slug': grantee_slug,
                     'account_slug': account_slug,
-                    'ends_at': max(last_trigger_at, latest_completed_at),
+                    'ends_at': max(last_requested_at, latest_completed_at),
                     'campaign_id': str(campaign_id) if campaign_id else "null"})
                             else:
                                 self.stdout.write(
@@ -326,7 +383,7 @@ ORDER BY grantee_slug
                     'account_table': self.account_model._meta.db_table,
                     'grantee_slug': grantee_slug,
                     'account_slug': account_slug,
-                    'ends_at': max(last_trigger_at, latest_completed_at)})
+                    'ends_at': max(last_requested_at, latest_completed_at)})
                         else:
                             self.stdout.write(
                                 "INSERT INTO survey_portfolio (grantee_id,"\
@@ -337,13 +394,13 @@ ORDER BY grantee_slug
                     'grantee_slug': grantee_slug,
                     'account_slug': account_slug,
                     'campaign_id': str(campaign_id) if campaign_id else "null",
-                    'ends_at': max(last_trigger_at,
+                    'ends_at': max(last_requested_at,
                                    latest_completed_at).strftime("%Y-%m-%d")})
                     else:
                         self.stdout.write("%s,%s,%s,%s,%s,%s,%s" % (
                             grantee_slug, account_slug,
                             str(campaign_id) if campaign_id else "-",
-                            last_trigger_at.strftime("%Y-%m-%d"),
+                            last_requested_at.strftime("%Y-%m-%d"),
                             (latest_completed_at.strftime("%Y-%m-%d")
                              if latest_completed_at else "-"),
                             str(portfolio_id) if portfolio_id else "-",
