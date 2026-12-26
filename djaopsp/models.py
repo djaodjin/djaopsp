@@ -3,6 +3,7 @@
 import random
 
 from django.conf import settings as django_settings
+from django.core.exceptions import ValidationError as ModelValidationError
 from django.db import models, transaction, IntegrityError
 from django.template.defaultfilters import slugify
 from django.utils import timezone
@@ -11,6 +12,7 @@ from pages.models import PageElement
 from survey.models import Sample, get_extra_field_class, Campaign
 
 from .compat import gettext_lazy as _, python_2_unicode_compatible
+from .helpers import normalize_domain
 
 
 @python_2_unicode_compatible
@@ -160,3 +162,89 @@ class SurveyEvent(models.Model):
 
     def __str__(self):
         return "%s-campaign" % str(self.element)
+
+
+class AccountIdentifier(models.Model):
+    """Optional search identifiers"""
+    KINDS = [(value, value) for value in (
+        'former_name', 'alternative_name', 'domain')]
+
+    account = models.ForeignKey(django_settings.ACCOUNT_MODEL,
+        on_delete=models.PROTECT, related_name='account_identifiers',
+        help_text=_("Account to find using this name or domain"))
+    kind = models.CharField(max_length=32, choices=KINDS,
+        help_text=_("Identifier type"))
+    value = models.CharField(max_length=255,
+        help_text=_("The name or domain to search for"))
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('account', 'kind', 'value')
+
+    def clean(self):
+        super().clean()
+        if self.kind == 'domain':
+            self.value = normalize_domain(self.value)
+
+
+class AccountRelationship(models.Model):
+    """Records how a company is related to another profile.
+
+    If the company has no profile, use its name. The relationship can
+    also tell users to send invitations to the other profile.
+    """
+    TYPES = [(value, value) for value in (
+        'subsidiary_of', 'acquired_by', 'spun_off_from')]
+
+    source_account = models.ForeignKey(django_settings.ACCOUNT_MODEL,
+        null=True, blank=True, on_delete=models.PROTECT,
+        related_name='relationships_as_source',
+        help_text=_("The account this relationship is about"))
+    source_name = models.CharField(max_length=255, blank=True,
+        help_text=_("Company name when there is no source account/profile"))
+    target_account = models.ForeignKey(django_settings.ACCOUNT_MODEL,
+        on_delete=models.PROTECT, related_name='relationships_as_target',
+        help_text=_("Account that should be used instead"))
+    relationship_type = models.CharField(max_length=32, blank=True,
+        choices=TYPES)
+    redirect_invitations = models.BooleanField(default=False,
+        help_text=_("Invite the target account instead"))
+    from_public_research = models.BooleanField(default=False,
+        help_text=_("Whether this relationship came from LLM research"))
+    explanation = models.TextField(blank=True,
+        help_text=_("Context shown alongside search results"))
+    enabled = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['source_account'],
+                condition=models.Q(enabled=True, redirect_invitations=True,
+                    source_account__isnull=False),
+                name='supplier_reporting_replacement'),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.source_account_id:
+            if self.source_name:
+                raise ModelValidationError({'source_name':
+                    'Use account identifiers for a source with an account.'})
+            if self.source_account_id == self.target_account_id:
+                raise ModelValidationError({'target_account':
+                    'A relationship must refer to a different account.'})
+        elif not self.source_name:
+            raise ModelValidationError({'source_name':
+                'A name is required when there is no source account.'})
+        if self.enabled and self.redirect_invitations:
+            replacements = AccountRelationship.objects.filter(
+                enabled=True, redirect_invitations=True).exclude(pk=self.pk)
+            if replacements.filter(
+                    source_account_id=self.target_account_id).exists():
+                raise ModelValidationError({'target_account':
+                    'The target account already redirects invitations to another account.'})
+            if self.source_account_id and replacements.filter(
+                    target_account_id=self.source_account_id).exists():
+                raise ModelValidationError({'source_account':
+                    'Existing invitation redirects already point to this account. '
+                    'Update those relationships before redirecting it.'})

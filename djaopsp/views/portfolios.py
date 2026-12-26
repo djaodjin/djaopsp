@@ -226,6 +226,8 @@ class PortfolioEngagementView(UpdatedMenubarMixin, DashboardMixin,
                 'survey_api_portfolios_requests', args=(self.account,)),
             'api_account_candidates': site_url("/api/accounts/profiles"),
             'api_profile': site_url("/api/profile/%s" % str(self.account)),
+            'api_profile_context': reverse('api_profile_context',
+                args=(self.account,)),
             'api_accounts': site_url("/api/profile"),
             'api_organizations': site_url("/api/profile"),
             'api_metadata': reverse(

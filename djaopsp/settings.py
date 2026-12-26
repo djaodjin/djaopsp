@@ -875,3 +875,9 @@ SURVEY = {
     # Use djaodjin-survey defaults
     # for converting answers units to question units.
 }
+
+COMPANY_RESEARCH_MODEL = 'openai/gpt-6-luna'
+COMPANY_RESEARCH_REASONING_EFFORT = 'medium'
+COMPANY_RESEARCH_TIMEOUT = 180
+COMPANY_RESEARCH_MAX_TOOL_CALLS = 4
+OPENROUTER_API_KEY = ''

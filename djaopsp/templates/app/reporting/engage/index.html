@@ -228,6 +228,18 @@
           <td style="border-left:2px solid black;">
           </td>
         </tr>
+        <tr v-if="itemsLoaded && unlistedProfileCandidates.length" v-cloak>
+          <td colspan="7">
+            <div class="border rounded p-3 mb-2" v-for="candidate in unlistedProfileCandidates" :key="candidate.slug">
+              <strong>[[candidate.printable_name]]</strong>
+              {% include "app/reporting/engage/_profile_match_notes.html" %}
+              <button type="button" class="btn btn-outline-primary btn-sm mt-2"
+                      @click="loadSuggestedProfile(candidate.slug)">
+                Show [[candidate.printable_name]] profile
+              </button>
+            </div>
+          </td>
+        </tr>
       </tbody>
       <tbody v-show="!itemsLoaded">
         <tr>
@@ -236,7 +248,7 @@
           </td>
         </tr>
       </tbody>
-      <tbody v-show="itemsLoaded && items.results.length == 0" v-cloak>
+      <tbody v-show="itemsLoaded && items.results.length == 0 && !profileCandidates.length" v-cloak>
         <tr>
           <td colspan="7" v-if="!params.q">
               {% trans start_at='[[_start_at]]', ends_at='[[_ends_at]]' %}No profile engaged between {{start_at}} and {{ends_at}}.{% endtrans %}
@@ -249,6 +261,7 @@
               v-if="params.q">
             <button id="create-reporting-profile-open"
                     class="btn btn-primary"
+                    :disabled="profileContextLoading"
                     data-bs-toggle="modal"
                     data-bs-target="#invite-reporting-entity"
                     @click="populateInvite({})">
@@ -269,6 +282,14 @@
           </td>
           <td>
             {% include "app/reporting/_profile_card.html" %}
+            <div class="small" v-if="entry.reporting_target_name">
+              For new invitations, use [[entry.reporting_target_name]].
+            </div>
+            <template v-for="candidate in profileCandidates">
+              <div v-if="candidate.slug === entry.slug" :key="candidate.slug">
+                {% include "app/reporting/engage/_profile_match_notes.html" %}
+              </div>
+            </template>
             <div v-if="entry.extra && entry.extra.portfolio_tags && entry.extra.portfolio_tags.length" class="d-flex flex-wrap gap-1 mt-1" title="{% trans %}Tags from Track{% endtrans %}">
               <a href="#" class="badge bg-info text-decoration-none text-white" v-for="tag in entry.extra.portfolio_tags" @click.prevent="searchByTag(tag)">[[tag]]</a>
             </div>
@@ -287,6 +308,7 @@
               v-if="hasNoReportingStatus(entry)">
               <button id="invite-reporting-profile-open"
                       class="btn btn-primary"
+                      :disabled="entry.can_invite === false"
                       data-bs-toggle="modal" data-bs-target="#invite-reporting-entity"
                       data-toggle="modal" data-target="#invite-reporting-entity"
                       @click="populateInvite(entry)">{% trans %}Add{% endtrans %}</button>
@@ -368,6 +390,7 @@
             </div>
             <button id="invite-reporting-profile-open"
                     class="btn btn-primary"
+                    :disabled="entry.can_invite === false"
                     data-bs-toggle="modal" data-bs-target="#invite-reporting-entity"
                     data-toggle="modal" data-target="#invite-reporting-entity"
                     @click="populateInvite(entry)"
